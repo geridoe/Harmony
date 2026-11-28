@@ -261,8 +261,8 @@ implemented private/follower product:
     Reviews, Ratings, Diary, Loved, and Lists pages. Counts and relationship
     states come from one authoritative RPC; follower-visible current Ratings
     require a separate private-by-default owner choice.
-11. **Next:** year/month Diary grouping and server-side filtered search if
-    exhaustive results are required.
+11. **Current:** year/month Diary grouping and exhaustive server-side filtering
+    for query, Relistens / Linked opinions scopes, and Newest / Oldest paging.
 12. **After moderation and ranking policy:** popular/community discovery,
    shareable lists/collections, and listening statistics/year summaries.
 
@@ -585,17 +585,19 @@ playback.
 follower listening-history feed. Search matches title, artist, album, or tags
 after case- and diacritic-insensitive folding. The scope control offers **All**,
 **Relistens**, and **Linked opinions**; ordering offers **Newest** and
-**Oldest**. Equal timestamps retain their loaded order, preventing controls
-from visibly reshuffling ties. A filtered empty state explains that entries
-were not removed.
+**Oldest**. Filters run on the server before limits, and timestamp ties use the
+stable UUID tiebreaker in either direction. A filtered empty state therefore
+represents the complete matching result. Oldest paging exposes **Load newer
+entries**; newest paging exposes **Load older entries**. Filtered results use a
+dedicated `journalBrowseEntries` cache so other Diary consumers retain the
+general `journalEntries` cache. Stale responses are rejected after a filter
+change, and failures preserve rows and expose retry.
 
-`JournalBrowseFilter` owns query/scope/sort and `browseJournalEntries` is a
-pure transformation over pages already loaded in `journalEntries`. Search and
-scope therefore describe the loaded portion, not an exhaustive server search.
-When `hasMoreJournalEntries` is true, **Load older entries** requests another
-page; a user may need to load older pages before an older matching listen can
-appear. This distinction prevents the client from claiming complete counts or
-absence while older pages remain unloaded.
+The view groups loaded results by the device's local calendar month and year.
+Stored instants remain unchanged; only section presentation uses
+`Calendar.current`, so an entry near a UTC month boundary appears in the
+month the listener sees locally. Newest / Oldest order is preserved across
+sections and within each section.
 
 Migration `202608030027_paginated_music_diary.sql` adds the auth-bound
 `list_my_listening_diary` RPC and a partial
@@ -606,11 +608,12 @@ uses the extra row only to determine whether another page exists. The RPC
 accepts 1–100 rows, requires both cursor parts or neither, and returns only the
 authenticated owner's manual rows under existing RLS.
 
-Migration 027 is deployed to the linked project. Hosted smoke covers owner
-isolation, keyset pagination across identical timestamps, and rejection of a
-partial cursor. Filtering remains intentionally local; making text/tag filters
-exhaustive would require server parameters, appropriate indexes, and product
-copy that distinguishes a complete result from a loaded-page preview.
+Migration 027 remains the general owner Diary page contract. Migration
+`20261128080000_diary_calendar_browsing.sql` adds the owner-only
+`search_my_listening_diary_v2` contract for query/scope/sort before pagination,
+with bidirectional `(played_at, id)` keyset paging and literal,
+case/diacritic-insensitive metadata/tag search. It does not accept another
+profile ID and leaves the legacy page/search RPCs intact.
 
 ### Independent track state and historical ratings foundation
 

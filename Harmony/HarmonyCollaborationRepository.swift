@@ -270,6 +270,14 @@ private struct ListeningDiarySearchParameters: Encodable {
     let p_before_id: UUID?
     let p_limit: Int
 }
+struct ListeningDiaryBrowseParameters: Encodable {
+    let p_query: String?
+    let p_scope: String
+    let p_sort_order: String
+    let p_cursor_played_at: Date?
+    let p_cursor_id: UUID?
+    let p_limit: Int
+}
 private struct TrackSubjectStatePageParameters: Encodable {
     let p_before_updated_at: Date?
     let p_before_canonical_track_id: UUID?
@@ -2396,6 +2404,30 @@ final class HarmonyCollaborationRepository {
                 p_provider: nil,
                 p_before_played_at: beforePlayedAt,
                 p_before_id: beforeID,
+                p_limit: limit
+            )
+        )
+        .select("id,profile_id,played_at,source,visibility,is_relisten,tags,review_id,rating,canonical_tracks,profiles")
+        .execute().value
+    }
+
+    func browseMyListeningDiary(
+        query: String,
+        scope: String,
+        sortOrder: String,
+        cursorPlayedAt: Date? = nil,
+        cursorID: UUID? = nil,
+        limit: Int = 51
+    ) async throws -> [RemoteListeningHistoryEntry] {
+        try await authenticate()
+        return try await client.rpc(
+            "search_my_listening_diary_v2",
+            params: ListeningDiaryBrowseParameters(
+                p_query: query,
+                p_scope: scope,
+                p_sort_order: sortOrder,
+                p_cursor_played_at: cursorPlayedAt,
+                p_cursor_id: cursorID,
                 p_limit: limit
             )
         )

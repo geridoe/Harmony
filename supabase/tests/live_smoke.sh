@@ -1008,6 +1008,45 @@ partial_diary_cursor_status="$(rpc_status "$collaborator_token" list_my_listenin
   "$smoke_tmp/partial-diary-cursor.json")"
 [[ "$partial_diary_cursor_status" == "400" ]]
 
+rpc "$collaborator_token" record_listening_history \
+  "{\"p_canonical_track_id\":\"$canonical_track_id\",\"p_provider\":\"apple_music\",\"p_provider_track_id\":\"harmony-smoke-apple-track\",\"p_played_at\":\"$history_played_at\",\"p_source\":\"manual\",\"p_visibility\":\"private\",\"p_is_relisten\":true,\"p_tags\":[\"same-time\"]}" \
+  "$smoke_tmp/second-tied-relisten.json"
+second_tied_relisten_id="$(jq -er 'if type == "array" then .[0].id else .id end' "$smoke_tmp/second-tied-relisten.json")"
+rpc "$collaborator_token" record_listening_history \
+  "{\"p_canonical_track_id\":\"$canonical_track_id\",\"p_provider\":\"apple_music\",\"p_provider_track_id\":\"harmony-smoke-apple-track\",\"p_played_at\":\"$history_played_at\",\"p_source\":\"manual\",\"p_visibility\":\"private\",\"p_is_relisten\":false,\"p_tags\":[\"same-time\"]}" \
+  "$smoke_tmp/ordinary-same-time-diary.json"
+relisten_ids_sorted="$(printf '%s\n%s\n' "$tied_history_entry_id" "$second_tied_relisten_id" | LC_ALL=C sort)"
+expected_oldest_relisten_id="$(printf '%s\n' "$relisten_ids_sorted" | head -1)"
+expected_newest_relisten_id="$(printf '%s\n' "$relisten_ids_sorted" | tail -1)"
+rpc "$collaborator_token" search_my_listening_diary_v2 \
+  '{"p_query":"same-time","p_scope":"relistens","p_sort_order":"oldest","p_cursor_played_at":null,"p_cursor_id":null,"p_limit":1}' \
+  "$smoke_tmp/diary-browse-oldest-first.json"
+jq -e --arg entry "$expected_oldest_relisten_id" 'length == 1 and .[0].id == $entry' \
+  "$smoke_tmp/diary-browse-oldest-first.json" >/dev/null
+rpc "$collaborator_token" search_my_listening_diary_v2 \
+  "{\"p_query\":\"same-time\",\"p_scope\":\"relistens\",\"p_sort_order\":\"oldest\",\"p_cursor_played_at\":\"$history_played_at\",\"p_cursor_id\":\"$expected_oldest_relisten_id\",\"p_limit\":2}" \
+  "$smoke_tmp/diary-browse-oldest-second.json"
+jq -e --arg entry "$expected_newest_relisten_id" 'length == 1 and .[0].id == $entry' \
+  "$smoke_tmp/diary-browse-oldest-second.json" >/dev/null
+rpc "$collaborator_token" search_my_listening_diary_v2 \
+  '{"p_query":"same-time","p_scope":"relistens","p_sort_order":"newest","p_cursor_played_at":null,"p_cursor_id":null,"p_limit":1}' \
+  "$smoke_tmp/diary-browse-newest-first.json"
+jq -e --arg entry "$expected_newest_relisten_id" 'length == 1 and .[0].id == $entry' \
+  "$smoke_tmp/diary-browse-newest-first.json" >/dev/null
+rpc "$collaborator_token" search_my_listening_diary_v2 \
+  "{\"p_query\":\"same-time\",\"p_scope\":\"relistens\",\"p_sort_order\":\"newest\",\"p_cursor_played_at\":\"$history_played_at\",\"p_cursor_id\":\"$expected_newest_relisten_id\",\"p_limit\":2}" \
+  "$smoke_tmp/diary-browse-newest-second.json"
+jq -e --arg entry "$expected_oldest_relisten_id" 'length == 1 and .[0].id == $entry' \
+  "$smoke_tmp/diary-browse-newest-second.json" >/dev/null
+rpc "$conductor_token" search_my_listening_diary_v2 \
+  '{"p_query":null,"p_scope":"all","p_sort_order":"newest","p_cursor_played_at":null,"p_cursor_id":null,"p_limit":50}' \
+  "$smoke_tmp/other-owner-diary-browse.json"
+[[ "$(jq 'length' "$smoke_tmp/other-owner-diary-browse.json")" -eq 0 ]]
+invalid_diary_browse_scope_status="$(rpc_status "$collaborator_token" search_my_listening_diary_v2 \
+  '{"p_query":null,"p_scope":"everything","p_sort_order":"newest","p_cursor_played_at":null,"p_cursor_id":null,"p_limit":50}' \
+  "$smoke_tmp/invalid-diary-browse-scope.json")"
+[[ "$invalid_diary_browse_scope_status" == "400" ]]
+
 stage="follower music reviews"
 rpc "$collaborator_token" create_music_review \
   "{\"p_subject_kind\":\"track\",\"p_canonical_track_id\":\"$canonical_track_id\",\"p_provider\":\"apple_music\",\"p_provider_subject_id\":null,\"p_rating\":4.5,\"p_body\":\"A great Harmony smoke review.\",\"p_visibility\":\"followers\",\"p_contains_spoilers\":true,\"p_is_loved\":true}" \
@@ -1089,6 +1128,12 @@ rpc "$collaborator_token" list_my_listening_diary \
   '{"p_before_played_at":null,"p_before_id":null,"p_limit":100}' \
   "$smoke_tmp/updated-diary.json"
 jq -e --arg entry "$history_entry_id" --arg review "$review_id" 'map(select(.id == $entry)) | length == 1 and .[0].source == "manual" and .[0].visibility == "followers" and .[0].is_relisten == true and .[0].tags == ["road trip", "night"] and .[0].review_id == $review' "$smoke_tmp/updated-diary.json" >/dev/null
+rpc "$collaborator_token" search_my_listening_diary_v2 \
+  '{"p_query":null,"p_scope":"linked_opinions","p_sort_order":"newest","p_cursor_played_at":null,"p_cursor_id":null,"p_limit":50}' \
+  "$smoke_tmp/diary-browse-linked-opinions.json"
+jq -e --arg entry "$history_entry_id" --arg review "$review_id" \
+  'length == 1 and .[0].id == $entry and .[0].review_id == $review' \
+  "$smoke_tmp/diary-browse-linked-opinions.json" >/dev/null
 
 stage="Diary review-link least privilege"
 rest_get "$conductor_token" \

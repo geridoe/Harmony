@@ -1235,6 +1235,14 @@ final class HarmonySessionStore: ObservableObject {
     @Published private(set) var isRefreshingJournalEntries = false
     @Published private(set) var isLoadingMoreJournalEntries = false
     @Published private(set) var hasMoreJournalEntries = false
+    @Published private(set) var journalBrowseEntries: [RemoteListeningHistoryEntry] = []
+    @Published private(set) var isRefreshingJournalBrowse = false
+    @Published private(set) var isLoadingMoreJournalBrowse = false
+    @Published private(set) var hasMoreJournalBrowse = false
+    @Published private(set) var activeJournalBrowseFilter: JournalBrowseFilter?
+    @Published private(set) var loadedJournalBrowseFilter: JournalBrowseFilter?
+    @Published private(set) var journalBrowseError: String?
+    @Published private(set) var canRetryJournalBrowsePage = false
     @Published private(set) var isRecordingListeningHistory = false
     @Published private(set) var isSavingDiaryEntry = false
     @Published private(set) var trackSubjectStates: [UUID: RemoteTrackSubjectState] = [:]
@@ -1326,7 +1334,7 @@ final class HarmonySessionStore: ObservableObject {
     private var hasBootstrapped = false
     private var isBootstrapping = false
     private var catalogSearchRequestIDs: [CatalogSearchPurpose: UUID] = [:]
-    private var journalServerQuery = ""
+    private var journalBrowseRequestGeneration = JournalBrowseRequestGeneration()
     private let collaborationRepository = HarmonyCollaborationRepository()
     private let spotifyRemote: any SpotifyPlaybackProviding
     private let appleMusicProvider: any AppleMusicProviding
@@ -2579,32 +2587,108 @@ final class HarmonySessionStore: ObservableObject {
         }
     }
 
-    func updateJournalSearch(query: String) async {
-        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalized != journalServerQuery else { return }
-        journalServerQuery = normalized
-        await refreshJournalEntries()
+    func prepareJournalBrowse(for filter: JournalBrowseFilter) {
+        let normalizedFilter = filter.normalized
+        guard activeJournalBrowseFilter != normalizedFilter else { return }
+        activeJournalBrowseFilter = normalizedFilter
+        _ = journalBrowseRequestGeneration.advance()
+        isRefreshingJournalBrowse = true
+        isLoadingMoreJournalBrowse = false
+        journalBrowseError = nil
+        canRetryJournalBrowsePage = false
     }
 
-    func loadMoreJournalEntries() async {
-        guard hasMoreJournalEntries,
-              !isRefreshingJournalEntries,
-              !isLoadingMoreJournalEntries,
-              let cursor = journalEntries.last else { return }
-        isLoadingMoreJournalEntries = true
-        defer { isLoadingMoreJournalEntries = false }
+    func refreshJournalBrowse(filter: JournalBrowseFilter) async {
+        let normalizedFilter = filter.normalized
+        activeJournalBrowseFilter = normalizedFilter
+        _ = journalBrowseRequestGeneration.advance()
+        isRefreshingJournalBrowse = true
+        isLoadingMoreJournalBrowse = false
+        journalBrowseError = nil
+        canRetryJournalBrowsePage = false
+        let requestGeneration = journalBrowseRequestGeneration.value
+
+        defer {
+            if journalBrowseRequestGeneration.accepts(requestGeneration) {
+                isRefreshingJournalBrowse = false
+            }
+        }
+
+#if DEBUG
+        if isDiaryEditorUITestFixtureActive {
+            let filteredEntries = browseJournalEntries(journalEntries, using: normalizedFilter)
+            guard journalBrowseRequestGeneration.accepts(requestGeneration) else { return }
+            journalBrowseEntries = filteredEntries
+            hasMoreJournalBrowse = false
+            loadedJournalBrowseFilter = normalizedFilter
+            journalBrowseError = nil
+            return
+        }
+#endif
+
+        isRefreshingJournalBrowse = true
+        journalBrowseError = nil
         do {
-            let page = try await journalPage(
-                beforePlayedAt: cursor.playedAt,
-                beforeID: cursor.id,
+            let page = try await browseJournalPage(filter: normalizedFilter, limit: journalPageSize + 1)
+            guard journalBrowseRequestGeneration.accepts(requestGeneration),
+                  activeJournalBrowseFilter == normalizedFilter else { return }
+            journalBrowseEntries = Array(page.prefix(journalPageSize))
+            hasMoreJournalBrowse = page.count > journalPageSize
+            loadedJournalBrowseFilter = normalizedFilter
+            canRetryJournalBrowsePage = false
+            if normalizedFilter == JournalBrowseFilter().normalized {
+                journalEntries = Array(page.prefix(journalPageSize))
+                hasMoreJournalEntries = page.count > journalPageSize
+            }
+        } catch {
+            guard journalBrowseRequestGeneration.accepts(requestGeneration),
+                  activeJournalBrowseFilter == normalizedFilter else { return }
+            journalBrowseError = "Could not refresh your filtered journal."
+            canRetryJournalBrowsePage = false
+            collaborationMessage = "Could not refresh your filtered journal."
+        }
+    }
+
+    func loadMoreJournalBrowseEntries() async {
+        guard hasMoreJournalBrowse,
+              !isRefreshingJournalBrowse,
+              !isLoadingMoreJournalBrowse,
+              let filter = activeJournalBrowseFilter,
+              loadedJournalBrowseFilter == filter,
+              let cursor = journalBrowseCursor(for: journalBrowseEntries) else { return }
+        let requestGeneration = journalBrowseRequestGeneration.value
+        isLoadingMoreJournalBrowse = true
+        journalBrowseError = nil
+        canRetryJournalBrowsePage = false
+        defer {
+            if journalBrowseRequestGeneration.accepts(requestGeneration) {
+                isLoadingMoreJournalBrowse = false
+            }
+        }
+        do {
+            let page = try await browseJournalPage(
+                filter: filter,
+                cursor: cursor,
                 limit: journalPageSize + 1
             )
+            guard journalBrowseRequestGeneration.accepts(requestGeneration),
+                  activeJournalBrowseFilter == filter else { return }
             let visiblePage = page.prefix(journalPageSize)
-            let existingIDs = Set(journalEntries.map(\.id))
-            journalEntries.append(contentsOf: visiblePage.filter { !existingIDs.contains($0.id) })
-            hasMoreJournalEntries = page.count > journalPageSize
+            let existingIDs = Set(journalBrowseEntries.map(\.id))
+            journalBrowseEntries.append(contentsOf: visiblePage.filter { !existingIDs.contains($0.id) })
+            hasMoreJournalBrowse = page.count > journalPageSize
+            canRetryJournalBrowsePage = false
+            if filter == JournalBrowseFilter().normalized {
+                let journalEntryIDs = Set(journalEntries.map(\.id))
+                journalEntries.append(contentsOf: visiblePage.filter { !journalEntryIDs.contains($0.id) })
+                hasMoreJournalEntries = page.count > journalPageSize
+            }
         } catch {
-            collaborationMessage = "Could not load older journal entries."
+            guard journalBrowseRequestGeneration.accepts(requestGeneration),
+                  activeJournalBrowseFilter == filter else { return }
+            journalBrowseError = "Could not load more journal entries."
+            canRetryJournalBrowsePage = true
+            collaborationMessage = "Could not load more journal entries."
         }
     }
 
@@ -2613,19 +2697,31 @@ final class HarmonySessionStore: ObservableObject {
         beforeID: UUID? = nil,
         limit: Int
     ) async throws -> [RemoteListeningHistoryEntry] {
-        if journalServerQuery.isEmpty {
-            return try await collaborationRepository.listeningDiaryPage(
-                beforePlayedAt: beforePlayedAt,
-                beforeID: beforeID,
-                limit: limit
-            )
-        }
-        return try await collaborationRepository.searchListeningDiary(
-            query: journalServerQuery,
+        try await collaborationRepository.listeningDiaryPage(
             beforePlayedAt: beforePlayedAt,
             beforeID: beforeID,
             limit: limit
         )
+    }
+
+    private func browseJournalPage(
+        filter: JournalBrowseFilter,
+        cursor: JournalBrowseCursor? = nil,
+        limit: Int
+    ) async throws -> [RemoteListeningHistoryEntry] {
+        try await collaborationRepository.browseMyListeningDiary(
+            query: filter.query,
+            scope: filter.scope.rpcValue,
+            sortOrder: filter.sort.rpcValue,
+            cursorPlayedAt: cursor?.playedAt,
+            cursorID: cursor?.id,
+            limit: limit
+        )
+    }
+
+    private func refreshActiveJournalBrowse() async {
+        guard let filter = activeJournalBrowseFilter else { return }
+        await refreshJournalBrowse(filter: filter)
     }
 
     func recordCurrentTrackInHistory() async {
@@ -2676,6 +2772,7 @@ final class HarmonySessionStore: ObservableObject {
                 : "Private journal entry saved"
             await refreshListeningHistory()
             await refreshJournalEntries()
+            await refreshActiveJournalBrowse()
             return true
         } catch {
             collaborationMessage = "Could not save journal entry: \(error.localizedDescription)"
@@ -2719,6 +2816,7 @@ final class HarmonySessionStore: ObservableObject {
             collaborationMessage = "Journal entry updated"
             await refreshListeningHistory()
             await refreshJournalEntries()
+            await refreshActiveJournalBrowse()
             return true
         } catch {
             collaborationMessage = "Could not update journal entry: \(error.localizedDescription)"
@@ -4317,6 +4415,8 @@ final class HarmonySessionStore: ObservableObject {
         )
         listeningHistory = [entry]
         journalEntries = [entry]
+        journalBrowseEntries = [entry]
+        loadedJournalBrowseFilter = JournalBrowseFilter().normalized
         let subjectState = RemoteTrackSubjectState(
             profileID: profileID,
             canonicalTrackID: trackID,
@@ -4658,6 +4758,7 @@ final class HarmonySessionStore: ObservableObject {
             collaborationMessage = "History entry deleted"
             await refreshListeningHistory()
             await refreshJournalEntries()
+            await refreshActiveJournalBrowse()
         } catch { collaborationMessage = "Could not delete history entry: \(error.localizedDescription)" }
     }
 
@@ -5556,6 +5657,7 @@ final class HarmonySessionStore: ObservableObject {
                 await refreshMyRatingDistribution(scope: "track")
                 if diary != nil {
                     await refreshJournalEntries()
+                    await refreshActiveJournalBrowse()
                     await refreshListeningHistory()
                     await refreshFollowingActivity()
                 }
@@ -5581,6 +5683,7 @@ final class HarmonySessionStore: ObservableObject {
             await refreshMyRatingDistribution(scope: "track")
             if diary != nil {
                 await refreshJournalEntries()
+                await refreshActiveJournalBrowse()
                 await refreshListeningHistory()
                 await refreshFollowingActivity()
             }

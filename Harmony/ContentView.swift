@@ -530,7 +530,11 @@ private struct ListeningDiaryView: View {
     @State private var browseFilter = JournalBrowseFilter()
 
     private var entries: [RemoteListeningHistoryEntry] {
-        browseJournalEntries(store.journalEntries, using: browseFilter)
+        store.journalBrowseEntries
+    }
+
+    private var monthGroups: [JournalMonthGroup] {
+        groupJournalEntriesByMonth(entries)
     }
 
     var body: some View {
@@ -559,15 +563,16 @@ private struct ListeningDiaryView: View {
             }
 
             Section("Listening journal") {
-                if store.isRefreshingJournalEntries && store.journalEntries.isEmpty {
+                diaryBrowseControls
+                if store.isRefreshingJournalBrowse && entries.isEmpty {
                     ProgressView("Loading your journal…")
-                } else if store.journalEntries.isEmpty {
-                    Text("Your dated listens will appear here. Log a listen without changing an existing review.")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                } else {
-                    diaryBrowseControls
-                    if entries.isEmpty {
+                } else if entries.isEmpty {
+                    if browseFilter.normalized == JournalBrowseFilter().normalized {
+                        Text("Your dated listens will appear here. Log a listen without changing an existing review.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("journal-empty-state")
+                    } else {
                         VStack(spacing: 6) {
                             Label("No matching listens", systemImage: "magnifyingglass")
                                 .font(.headline)
@@ -579,25 +584,50 @@ private struct ListeningDiaryView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .accessibilityIdentifier("journal-filtered-empty-state")
-                    } else {
-                        ForEach(entries) { entry in
-                            diaryEntryRow(entry)
-                        }
                     }
+                } else {
+                    if store.activeJournalBrowseFilter != store.loadedJournalBrowseFilter {
+                        Label(
+                            store.isRefreshingJournalBrowse ? "Updating results…" : "Showing the last loaded results",
+                            systemImage: store.isRefreshingJournalBrowse ? "arrow.triangle.2.circlepath" : "exclamationmark.circle"
+                        )
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    } else if store.isRefreshingJournalBrowse {
+                        ProgressView("Refreshing results…")
+                    }
+                }
 
-                    if store.hasMoreJournalEntries {
-                        Button {
-                            Task { await store.loadMoreJournalEntries() }
-                        } label: {
-                            if store.isLoadingMoreJournalEntries {
-                                ProgressView("Loading older entries…")
-                            } else {
-                                Label("Load older entries", systemImage: "arrow.down.circle")
-                            }
-                        }
-                        .disabled(store.isLoadingMoreJournalEntries)
-                        .accessibilityIdentifier("journal-load-older")
+                if let error = store.journalBrowseError {
+                    browseErrorRow(error)
+                }
+            }
+
+            ForEach(monthGroups) { group in
+                Section(group.title) {
+                    ForEach(group.entries) { entry in
+                        diaryEntryRow(entry)
                     }
+                }
+            }
+
+            if store.hasMoreJournalBrowse,
+               store.loadedJournalBrowseFilter == store.activeJournalBrowseFilter {
+                Section {
+                    Button {
+                        Task { await store.loadMoreJournalBrowseEntries() }
+                    } label: {
+                        if store.isLoadingMoreJournalBrowse {
+                            ProgressView("Loading more listens…")
+                        } else {
+                            Label(
+                                browseFilter.sort == .newest ? "Load older entries" : "Load newer entries",
+                                systemImage: "arrow.down.circle"
+                            )
+                        }
+                    }
+                    .disabled(store.isLoadingMoreJournalBrowse)
+                    .accessibilityIdentifier("journal-load-older")
                 }
             }
         }
@@ -605,16 +635,20 @@ private struct ListeningDiaryView: View {
         .task {
             await store.refreshAccountSettings()
             await store.refreshListeningHistory()
-            await store.refreshJournalEntries()
         }
-        .task(id: browseFilter.query) {
+        .task(id: browseFilter.normalized) {
+            let filter = browseFilter.normalized
+            store.prepareJournalBrowse(for: filter)
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            await store.updateJournalSearch(query: browseFilter.query)
+            await store.refreshJournalBrowse(filter: filter)
+        }
+        .onChange(of: browseFilter.normalized) { filter in
+            store.prepareJournalBrowse(for: filter)
         }
         .refreshable {
             await store.refreshListeningHistory()
-            await store.refreshJournalEntries()
+            await store.refreshJournalBrowse(filter: browseFilter)
         }
         .sheet(isPresented: $isCreatingEntry) {
             DiaryEntryComposer(defaultVisibility: store.historySocialVisibility)
@@ -628,6 +662,24 @@ private struct ListeningDiaryView: View {
             .environmentObject(store)
         }
         .accessibilityIdentifier("listening-diary-page")
+    }
+
+    private func browseErrorRow(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(error)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+            Button("Retry") {
+                Task {
+                    if store.canRetryJournalBrowsePage {
+                        await store.loadMoreJournalBrowseEntries()
+                    } else {
+                        await store.refreshJournalBrowse(filter: browseFilter)
+                    }
+                }
+            }
+            .accessibilityIdentifier("journal-browse-retry")
+        }
     }
 
     private var diaryBrowseControls: some View {
@@ -1293,6 +1345,13 @@ enum JournalBrowseScope: String, CaseIterable, Identifiable {
     case linkedOpinions = "Linked opinions"
 
     var id: String { rawValue }
+    var rpcValue: String {
+        switch self {
+        case .all: "all"
+        case .relistens: "relistens"
+        case .linkedOpinions: "linked_opinions"
+        }
+    }
 }
 
 enum JournalBrowseSort: String, CaseIterable, Identifiable {
@@ -1300,12 +1359,77 @@ enum JournalBrowseSort: String, CaseIterable, Identifiable {
     case oldest = "Oldest"
 
     var id: String { rawValue }
+    var rpcValue: String {
+        switch self {
+        case .newest: "newest"
+        case .oldest: "oldest"
+        }
+    }
 }
 
 struct JournalBrowseFilter: Equatable {
     var query = ""
     var scope = JournalBrowseScope.all
     var sort = JournalBrowseSort.newest
+
+    var normalized: JournalBrowseFilter {
+        JournalBrowseFilter(
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+            scope: scope,
+            sort: sort
+        )
+    }
+}
+
+struct JournalBrowseCursor: Equatable {
+    let playedAt: Date
+    let id: UUID
+}
+
+func journalBrowseCursor(for entries: [RemoteListeningHistoryEntry]) -> JournalBrowseCursor? {
+    guard let lastEntry = entries.last else { return nil }
+    return JournalBrowseCursor(playedAt: lastEntry.playedAt, id: lastEntry.id)
+}
+
+struct JournalBrowseRequestGeneration {
+    private(set) var value: UInt64 = 0
+
+    mutating func advance() -> UInt64 {
+        value &+= 1
+        return value
+    }
+
+    func accepts(_ request: UInt64) -> Bool {
+        request == value
+    }
+}
+
+struct JournalMonthGroup: Identifiable {
+    let monthStart: Date
+    var entries: [RemoteListeningHistoryEntry]
+
+    var id: Date { monthStart }
+    var title: String { monthStart.formatted(.dateTime.month(.wide).year()) }
+}
+
+func groupJournalEntriesByMonth(
+    _ entries: [RemoteListeningHistoryEntry],
+    calendar: Calendar = .current
+) -> [JournalMonthGroup] {
+    var groups: [JournalMonthGroup] = []
+    var indexesByMonth: [Date: Int] = [:]
+
+    for entry in entries {
+        let monthStart = calendar.dateInterval(of: .month, for: entry.playedAt)?.start
+            ?? calendar.startOfDay(for: entry.playedAt)
+        if let index = indexesByMonth[monthStart] {
+            groups[index].entries.append(entry)
+        } else {
+            indexesByMonth[monthStart] = groups.count
+            groups.append(JournalMonthGroup(monthStart: monthStart, entries: [entry]))
+        }
+    }
+    return groups
 }
 
 enum ReviewBrowseScope: String, CaseIterable, Identifiable {

@@ -1701,6 +1701,87 @@ final class HarmonyTests: XCTestCase {
         )
     }
 
+    func testJournalBrowseFilterMapsToOwnerRPCValues() throws {
+        let filter = JournalBrowseFilter(
+            query: "  cafe bleu  ",
+            scope: .linkedOpinions,
+            sort: .oldest
+        )
+        XCTAssertEqual(filter.normalized.query, "cafe bleu")
+        XCTAssertEqual(filter.scope.rpcValue, "linked_opinions")
+        XCTAssertEqual(filter.sort.rpcValue, "oldest")
+
+        let cursorDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let cursorID = UUID(uuidString: "00000000-0000-0000-0000-000000000123")!
+        let params = ListeningDiaryBrowseParameters(
+            p_query: filter.normalized.query,
+            p_scope: filter.scope.rpcValue,
+            p_sort_order: filter.sort.rpcValue,
+            p_cursor_played_at: cursorDate,
+            p_cursor_id: cursorID,
+            p_limit: 51
+        )
+        let encoded = try JSONEncoder().encode(params)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["p_query"] as? String, "cafe bleu")
+        XCTAssertEqual(object["p_scope"] as? String, "linked_opinions")
+        XCTAssertEqual(object["p_sort_order"] as? String, "oldest")
+        XCTAssertEqual(object["p_cursor_id"] as? String, cursorID.uuidString)
+        XCTAssertEqual(object["p_limit"] as? Int, 51)
+    }
+
+    func testJournalBrowseCursorUsesLastServerOrderedEntry() {
+        let first = journalEntry(title: "First")
+        let last = journalEntry(title: "Last", playedAt: first.playedAt.addingTimeInterval(1))
+
+        XCTAssertEqual(
+            journalBrowseCursor(for: [first, last]),
+            JournalBrowseCursor(playedAt: last.playedAt, id: last.id)
+        )
+        XCTAssertNil(journalBrowseCursor(for: []))
+    }
+
+    func testJournalBrowseRequestGenerationRejectsStaleResponses() {
+        var generation = JournalBrowseRequestGeneration()
+        let firstRequest = generation.advance()
+        let secondRequest = generation.advance()
+
+        XCTAssertFalse(generation.accepts(firstRequest))
+        XCTAssertTrue(generation.accepts(secondRequest))
+    }
+
+    func testJournalMonthGroupsUseLocalCalendarAndPreserveEntryOrder() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let formatter = ISO8601DateFormatter()
+        let marchFirst = journalEntry(
+            title: "March",
+            playedAt: formatter.date(from: "2026-03-01T08:30:00Z")!
+        )
+        let februaryLast = journalEntry(
+            title: "February late",
+            playedAt: formatter.date(from: "2026-03-01T07:30:00Z")!
+        )
+        let februaryEarly = journalEntry(
+            title: "February early",
+            playedAt: formatter.date(from: "2026-02-27T12:00:00Z")!
+        )
+
+        let newestGroups = groupJournalEntriesByMonth(
+            [marchFirst, februaryLast, februaryEarly],
+            calendar: calendar
+        )
+        XCTAssertEqual(newestGroups.compactMap { calendar.component(.month, from: $0.monthStart) }, [3, 2])
+        XCTAssertEqual(newestGroups[1].entries.map(\.id), [februaryLast.id, februaryEarly.id])
+
+        let oldestGroups = groupJournalEntriesByMonth(
+            [februaryEarly, februaryLast, marchFirst],
+            calendar: calendar
+        )
+        XCTAssertEqual(oldestGroups.compactMap { calendar.component(.month, from: $0.monthStart) }, [2, 3])
+        XCTAssertEqual(oldestGroups[0].entries.map(\.id), [februaryEarly.id, februaryLast.id])
+    }
+
     func testReviewBrowseSearchesSubjectMetadataAndBody() {
         let review = musicReview(
             title: "Halo",

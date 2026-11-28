@@ -458,19 +458,33 @@ collection after success.
 
 `JournalBrowseFilter` combines a query, `JournalBrowseScope` (`All`,
 `Relistens`, `Linked opinions`), and `JournalBrowseSort` (`Newest`, `Oldest`).
-`browseJournalEntries` searches title, artist, album, and tags with
-case/diacritic folding, applies scope, and orders by `playedAt`, retaining input
-order for timestamp ties. The SwiftUI controls use stable accessibility IDs
-`journal-search`, `journal-scope`, and `journal-sort`; a no-match result uses
-`journal-filtered-empty-state`. `journal-load-older` appears only when another
-server page exists.
+The Diary view reads a dedicated `journalBrowseEntries` cache; the general
+`journalEntries` cache remains available to track/detail surfaces. Search
+matches title, artist, album, and tags with case- and diacritic-insensitive
+literal substring semantics. Scope and sort are sent with the query so the
+server filters before paging. The SwiftUI controls use stable accessibility IDs
+`journal-search`, `journal-scope`, and `journal-sort`; the no-match state uses
+`journal-filtered-empty-state` and failed requests expose `journal-browse-retry`.
 
-Filtering operates only on loaded `journalEntries`. It is a responsive recent
-browsing aid, not an exhaustive server search: while Load older entries is
-available, a no-match state means no match in loaded pages. Do not derive total
-counts or claim that older matches do not exist. If exhaustive search becomes
-a launch requirement, query/scope/tag filters need server parameters and
-supporting indexes.
+Migration `20261128080000_diary_calendar_browsing.sql` adds the additive,
+owner-bound `search_my_listening_diary_v2(p_query, p_scope, p_sort_order,
+p_cursor_played_at, p_cursor_id, p_limit)` RPC. It accepts `all`, `relistens`,
+or `linked_opinions` and `newest` or `oldest`, searches metadata plus tags, and
+rejects invalid filters, partial cursors, oversized queries, and limits outside
+1–100. It never accepts a target profile ID; the authenticated profile is the
+only target. Search uses `extensions.unaccent` while treating `%` and `_` as
+literal text. Both directions page by `(played_at, id)` with a strict matching
+comparator and ordering. The repository asks for 51 rows, displays 50, and uses
+the extra row as the has-more sentinel. Deploy this additive migration before
+shipping a client that calls v2; the legacy read RPCs remain available during
+rollout and rollback.
+
+`JournalBrowseRequestGeneration` rejects results from stale filter requests.
+Refresh and page failures retain loaded rows and the previous cursor; the UI
+offers retry without presenting old rows as if they match a newly selected
+filter. Month sections are grouped on-device with `Calendar.current`, so labels
+follow the user's local calendar/time zone; section and row order follow the
+selected server sort. Oldest order exposes **Load newer entries**.
 
 Migration `202608030027_paginated_music_diary.sql` defines
 `list_my_listening_diary(p_before_played_at, p_before_id, p_limit)`. It is
@@ -478,8 +492,10 @@ auth-bound, manual-only, ordered `(played_at DESC, id DESC)`, requires the two
 cursor values together, and accepts page sizes from 1 through 100. A matching
 partial index supports that owner/cursor path. The repository requests 51
 rows, exposes 50, and treats the extra row as the has-more sentinel. Migration
-027 is deployed; hosted smoke covers owner isolation, identical-timestamp
-keyset paging, and partial-cursor rejection.
+027 remains available for the general owner Diary cache and legacy clients.
+Local and hosted smoke coverage asserts owner isolation, metadata/tag matching,
+scope-before-limit, literal wildcards, validation, and tied-timestamp paging in
+both directions.
 
 ### Implemented backend foundation: historical ratings and track state
 
@@ -892,6 +908,7 @@ Premium, the installed Spotify app, and a reachable App Remote transport.
 | --- | --- | --- |
 | Swift unit tests | `Harmony/HarmonyTests/HarmonyTests.swift` | domain queue behavior, provider state and OAuth/PKCE assumptions |
 | Swift UI tests | `Harmony/HarmonyUITests/` | launch and primary UI interactions/accessibility |
+| Supabase pgTAP tests | `supabase/tests/*.sql` | database authorization, validation, filtering, and keyset semantics |
 | Live backend smoke | `Harmony/supabase/tests/live_smoke.sh` | disposable-user auth, RLS, role controls, revisions, idempotency, lifecycle, social privacy, and cleanup |
 | Realtime smoke | `Harmony/supabase/tests/realtime_smoke.mjs` | follower-graph change delivery through Supabase Realtime |
 
@@ -982,6 +999,7 @@ of an all-empty row.
 supabase db start
 supabase db reset --local --no-seed
 supabase db lint --local --fail-on error
+supabase test db --local supabase/tests/diary_calendar_browsing.sql
 supabase stop
 
 # Local Auth, REST, Realtime, and Edge Function integration. The exclusions

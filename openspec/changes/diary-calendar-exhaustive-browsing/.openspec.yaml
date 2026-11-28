@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-11-28
+goal: Provide complete, stable Diary browsing with server-applied search and
+  scopes, both sort directions, and local year/month grouping.

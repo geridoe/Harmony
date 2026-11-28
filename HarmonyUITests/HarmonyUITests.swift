@@ -808,6 +808,8 @@ class HarmonyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["All"].exists)
         XCTAssertTrue(app.buttons["Relistens"].exists)
         XCTAssertTrue(app.buttons["Linked opinions"].exists)
+        let monthHeader = app.staticTexts.matching(NSPredicate(format: "label MATCHES '.*[0-9]{4}.*'")).firstMatch
+        XCTAssertTrue(monthHeader.waitForExistence(timeout: 5))
         let fixtureEntry = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Afterglow'")).firstMatch
         XCTAssertTrue(fixtureEntry.exists)
 
