@@ -54,6 +54,7 @@ private struct HarmonyReportSheet: View {
                     Picker("Reason", selection: $reason) {
                         ForEach(HarmonyReportReason.allCases) { Text($0.title).tag($0) }
                     }
+                    .accessibilityIdentifier("report-reason")
                 }
                 Section("Additional details (optional)") {
                     TextEditor(text: $details)

@@ -4512,18 +4512,37 @@ private struct ReviewDetailView: View {
             }
 
             Section("Reactions") {
-                Button { Task { await store.toggleReviewHeart(review.id) } } label: {
-                    Label(
-                        store.hasHeart(on: review.id) ? "Remove heart" : "Heart this review",
-                        systemImage: store.hasHeart(on: review.id) ? "heart.fill" : "heart"
-                    )
-                }
                 if let engagement = engagementDetail.engagement {
-                    Text("\(engagement.heartCount) hearts")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    ForEach(ReviewReactionKind.allCases) { kind in
+                        let isSelected = engagement.viewerHasSelected(kind)
+                        let count = engagement.count(for: kind)
+                        Button {
+                            Task { await store.toggleReviewReaction(review.id, kind: kind) }
+                        } label: {
+                            Label {
+                                HStack {
+                                    Text(kind.title)
+                                    Spacer()
+                                    Text("\(count)")
+                                        .monospacedDigit()
+                                }
+                            } icon: {
+                                Image(systemName: isSelected ? kind.selectedSymbolName : kind.symbolName)
+                            }
+                        }
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .accessibilityLabel("\(kind.title) reaction")
+                        .accessibilityValue("\(count), \(isSelected ? "selected" : "not selected")")
+                        .accessibilityIdentifier("review-reaction-\(kind.rawValue)")
+                    }
                 } else {
                     ProgressView("Loading reactions…")
+                }
+                if let reactionError = engagementDetail.reactionError {
+                    Text(reactionError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("review-reaction-error")
                 }
             }
 
@@ -4615,6 +4634,10 @@ private struct ReviewDetailView: View {
                         Image(systemName: "ellipsis.circle")
                     }
                     .accessibilityLabel("Review options")
+                }
+            } else {
+                ToolbarItem(placement: .primaryAction) {
+                    HarmonyReportButton(targetKind: .review, targetID: review.id)
                 }
             }
         }

@@ -22,6 +22,11 @@ struct HarmonyApp: App {
             store.seedCollaboratorReorderingUITestFixture(allowed: true)
         } else if arguments.contains("--ui-test-collaborator-reordering-disabled") {
             store.seedCollaboratorReorderingUITestFixture(allowed: false)
+        } else if arguments.contains("--ui-test-review-provider-failure") {
+            store.debugForceProviderConnection(.spotify)
+            store.spotifyCatalogSearchProvider = { _ in
+                throw SpotifyCatalogError.temporarilyUnavailable
+            }
         } else if arguments.contains("--ui-test-diary-editor") {
             store.seedDiaryEditorUITestFixture()
         }

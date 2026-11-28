@@ -692,7 +692,17 @@ struct MusicListDetailState {
 struct ReviewDetailEngagementState {
     var comments = PaginatedShelfState<RemoteReviewComment>()
     var engagement: RemoteReviewEngagement?
+    var reactionError: String?
     var isRefreshing = false
+
+    mutating func recordConfirmedEngagement(_ engagement: RemoteReviewEngagement) {
+        self.engagement = engagement
+        reactionError = nil
+    }
+
+    mutating func recordReactionFailure(_ message: String) {
+        reactionError = message
+    }
 }
 
 func mergedRefreshedSocialNotifications(
@@ -4407,6 +4417,9 @@ final class HarmonySessionStore: ObservableObject {
 
     func seedSocialActivityUITestFixture() {
         seedDiaryEditorUITestFixture()
+        if ProcessInfo.processInfo.arguments.contains("--ui-test-review-detail-non-owner") {
+            authenticatedProfileID = UUID(uuidString: "10000000-0000-0000-0000-000000000009")!
+        }
         guard let review = musicReviews.first,
               let entry = journalEntries.first,
               let track = entry.canonicalTrack,
@@ -5397,14 +5410,17 @@ final class HarmonySessionStore: ObservableObject {
     func refreshReviewDetail(_ reviewID: UUID) async -> Bool {
 #if DEBUG
         if isDiaryEditorUITestFixtureActive {
-            reviewEngagementDetails[reviewID] = reviewEngagementDetails[reviewID]
-                ?? ReviewDetailEngagementState(
-                    engagement: RemoteReviewEngagement(
-                        heartCount: 0,
-                        commentCount: 0,
-                        viewerHasHearted: false
-                    )
-                )
+            var detail = reviewEngagementDetails[reviewID] ?? ReviewDetailEngagementState()
+            if detail.engagement == nil {
+                detail.recordConfirmedEngagement(RemoteReviewEngagement(
+                    heartCount: 0,
+                    commentCount: 0,
+                    viewerHasHearted: false,
+                    reactionCounts: Dictionary(uniqueKeysWithValues: ReviewReactionKind.allCases.map { ($0.rawValue, 0) }),
+                    viewerReactions: []
+                ))
+            }
+            reviewEngagementDetails[reviewID] = detail
             return review(withID: reviewID) != nil
         }
 #endif
@@ -5424,7 +5440,7 @@ final class HarmonySessionStore: ObservableObject {
             reviewDetailsByID[reviewID] = values.0
             reviewEngagementDetails[reviewID]?.comments.items = Array(values.1.prefix(socialShelfPageSize))
             reviewEngagementDetails[reviewID]?.comments.hasMore = values.1.count > socialShelfPageSize
-            reviewEngagementDetails[reviewID]?.engagement = values.2
+            reviewEngagementDetails[reviewID]?.recordConfirmedEngagement(values.2)
             return true
         } catch {
             collaborationMessage = "Could not load this review: \(error.localizedDescription)"
@@ -5445,7 +5461,7 @@ final class HarmonySessionStore: ObservableObject {
             )
             reviewEngagementDetails[reviewID]?.comments.items = Array(page.prefix(socialShelfPageSize))
             reviewEngagementDetails[reviewID]?.comments.hasMore = page.count > socialShelfPageSize
-            await refreshReviewEngagement(reviewID)
+            _ = await refreshReviewEngagement(reviewID)
         } catch {
             collaborationMessage = "Could not refresh review comments."
         }
@@ -5478,15 +5494,16 @@ final class HarmonySessionStore: ObservableObject {
         }
     }
 
-    private func refreshReviewEngagement(_ reviewID: UUID) async {
+    @discardableResult
+    private func refreshReviewEngagement(_ reviewID: UUID) async -> Bool {
         do {
             let engagement = try await collaborationRepository.reviewEngagement(reviewID)
             var detail = reviewEngagementDetails[reviewID] ?? ReviewDetailEngagementState()
-            detail.engagement = engagement
+            detail.recordConfirmedEngagement(engagement)
             reviewEngagementDetails[reviewID] = detail
+            return true
         } catch {
-            // The review and loaded comments remain usable when a count refresh
-            // races a visibility change or transient connection failure.
+            return false
         }
     }
 
@@ -5644,15 +5661,62 @@ final class HarmonySessionStore: ObservableObject {
         }
     }
 
-    func toggleReviewHeart(_ reviewID: UUID) async {
+    func toggleReviewReaction(_ reviewID: UUID, kind: ReviewReactionKind) async {
         guard !mutatingReviewIDs.contains(reviewID) else { return }
         mutatingReviewIDs.insert(reviewID)
         defer { mutatingReviewIDs.remove(reviewID) }
+#if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if isDiaryEditorUITestFixtureActive,
+           arguments.contains("--ui-test-review-reaction-failure") {
+            recordReviewReactionFailure(reviewID)
+            return
+        }
+        if isDiaryEditorUITestFixtureActive,
+           arguments.contains("--ui-test-social-activity"),
+           let engagement = reviewEngagementDetails[reviewID]?.engagement {
+            let wasSelected = engagement.viewerHasSelected(kind)
+            var reactionCounts = engagement.reactionCounts
+            reactionCounts[kind.rawValue] = max(
+                0,
+                engagement.count(for: kind) + (wasSelected ? -1 : 1)
+            )
+            var viewerReactions = engagement.viewerReactions
+            if wasSelected {
+                viewerReactions.remove(kind)
+            } else {
+                viewerReactions.insert(kind)
+            }
+            var detail = reviewEngagementDetails[reviewID] ?? ReviewDetailEngagementState()
+            detail.recordConfirmedEngagement(RemoteReviewEngagement(
+                heartCount: reactionCounts[ReviewReactionKind.heart.rawValue] ?? 0,
+                commentCount: engagement.commentCount,
+                viewerHasHearted: viewerReactions.contains(.heart),
+                reactionCounts: reactionCounts,
+                viewerReactions: viewerReactions
+            ))
+            reviewEngagementDetails[reviewID] = detail
+            return
+        }
+#endif
         do {
-            let added = try await collaborationRepository.toggleHeart(on: reviewID)
+            let added = try await collaborationRepository.toggleReaction(on: reviewID, kind: kind)
+            guard await refreshReviewEngagement(reviewID) else {
+                recordReviewReactionFailure(reviewID)
+                collaborationMessage = "Could not confirm reaction update. Your previous state is still shown."
+                return
+            }
             collaborationMessage = added ? "Reaction added" : "Reaction removed"
-            await refreshReviewEngagement(reviewID)
-        } catch { collaborationMessage = "Could not update reaction: \(error.localizedDescription)" }
+        } catch {
+            recordReviewReactionFailure(reviewID)
+            collaborationMessage = "Could not update reaction: \(error.localizedDescription)"
+        }
+    }
+
+    private func recordReviewReactionFailure(_ reviewID: UUID) {
+        var detail = reviewEngagementDetails[reviewID] ?? ReviewDetailEngagementState()
+        detail.recordReactionFailure("Could not update reaction. Your previous state is still shown. Try again.")
+        reviewEngagementDetails[reviewID] = detail
     }
 
     func isOwnReview(_ review: RemoteMusicReview) -> Bool { review.profileID == authenticatedProfileID }
@@ -5664,10 +5728,6 @@ final class HarmonySessionStore: ObservableObject {
             viewerID: authenticatedProfileID
         )
     }
-    func hasHeart(on reviewID: UUID) -> Bool {
-        reviewEngagementDetails[reviewID]?.engagement?.viewerHasHearted ?? false
-    }
-
     @discardableResult
     func addReviewComment(to reviewID: UUID, body: String) async -> Bool {
         let comment = body.trimmingCharacters(in: .whitespacesAndNewlines)

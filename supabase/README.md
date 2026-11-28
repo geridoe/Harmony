@@ -159,9 +159,12 @@ current track/album subject state; it does not derive Ratings from loaded
 review pages.
 `list_review_comments(review_id, before_created_at, before_id, limit)` returns
 newest-first active comments with a paired `(created_at, id)` keyset cursor and
-a 1–100 row bound. `get_review_engagement(review_id)` returns exhaustive totals
-plus the caller's `viewer_has_hearted` state. Both RPCs authenticate the caller
-and recheck parent-review visibility; comment/reaction mutations remain RPC-only.
+a 1–100 row bound. `get_review_engagement(review_id)` returns the compatible
+`heart_count`, `comment_count`, and `viewer_has_hearted` fields plus
+`reaction_counts` keyed by `heart`, `fire`, `laugh`, and `thinking`, and the
+caller's `viewer_reactions` array. Counts are exhaustive aggregates and do not
+expose blocked actors or reaction rows. Both RPCs authenticate the caller and
+recheck parent-review visibility; comment/reaction mutations remain RPC-only.
 
 `create_track_review_with_optional_diary(...)` is the combined track-authoring
 contract. It always creates a review and may atomically create a separately

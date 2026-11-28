@@ -154,7 +154,10 @@ private struct CreateCanonicalAlbumReviewParameters: Encodable {
     let p_album_total_tracks: Int? = nil
     let p_album_type: String? = nil
 }
-private struct ReviewReactionParameters: Encodable { let p_review_id: UUID; let p_kind = "heart" }
+private struct ReviewReactionParameters: Encodable {
+    let p_review_id: UUID
+    let p_kind: String
+}
 private struct ReviewCommentParameters: Encodable { let p_review_id: UUID; let p_body: String }
 private struct ReviewIDParameters: Encodable { let p_review_id: UUID }
 private struct ActiveMusicReviewParameters: Encodable {
@@ -1583,15 +1586,89 @@ struct RemoteReviewComment: Decodable, Identifiable {
     }
 }
 
+enum ReviewReactionKind: String, CaseIterable, Codable, Identifiable {
+    case heart
+    case fire
+    case laugh
+    case thinking
+
+    var id: String { rawValue }
+
+    var title: String {
+        rawValue.capitalized
+    }
+
+    var symbolName: String {
+        switch self {
+        case .heart: "heart"
+        case .fire: "flame"
+        case .laugh: "face.smiling"
+        case .thinking: "lightbulb"
+        }
+    }
+
+    var selectedSymbolName: String {
+        switch self {
+        case .heart: "heart.fill"
+        case .fire: "flame.fill"
+        case .laugh: "face.smiling"
+        case .thinking: "lightbulb.fill"
+        }
+    }
+}
+
 struct RemoteReviewEngagement: Decodable, Equatable {
     let heartCount: Int
     let commentCount: Int
     let viewerHasHearted: Bool
+    let reactionCounts: [String: Int]
+    let viewerReactions: Set<ReviewReactionKind>
 
     enum CodingKeys: String, CodingKey {
         case heartCount = "heart_count"
         case commentCount = "comment_count"
         case viewerHasHearted = "viewer_has_hearted"
+        case reactionCounts = "reaction_counts"
+        case viewerReactions = "viewer_reactions"
+    }
+
+    init(
+        heartCount: Int,
+        commentCount: Int,
+        viewerHasHearted: Bool,
+        reactionCounts: [String: Int]? = nil,
+        viewerReactions: Set<ReviewReactionKind>? = nil
+    ) {
+        self.heartCount = heartCount
+        self.commentCount = commentCount
+        self.viewerHasHearted = viewerHasHearted
+        self.reactionCounts = reactionCounts ?? [ReviewReactionKind.heart.rawValue: heartCount]
+        self.viewerReactions = viewerReactions ?? (viewerHasHearted ? [.heart] : [])
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let heartCount = try container.decode(Int.self, forKey: .heartCount)
+        let commentCount = try container.decode(Int.self, forKey: .commentCount)
+        let viewerHasHearted = try container.decode(Bool.self, forKey: .viewerHasHearted)
+        let reactionCounts = try container.decodeIfPresent([String: Int].self, forKey: .reactionCounts)
+        let viewerReactions = try container.decodeIfPresent(Set<ReviewReactionKind>.self, forKey: .viewerReactions)
+
+        self.init(
+            heartCount: heartCount,
+            commentCount: commentCount,
+            viewerHasHearted: viewerHasHearted,
+            reactionCounts: reactionCounts,
+            viewerReactions: viewerReactions
+        )
+    }
+
+    func count(for kind: ReviewReactionKind) -> Int {
+        reactionCounts[kind.rawValue] ?? (kind == .heart ? heartCount : 0)
+    }
+
+    func viewerHasSelected(_ kind: ReviewReactionKind) -> Bool {
+        viewerReactions.contains(kind)
     }
 }
 
@@ -3449,9 +3526,12 @@ final class HarmonyCollaborationRepository {
         }
     }
 
-    func toggleHeart(on reviewID: UUID) async throws -> Bool {
+    func toggleReaction(on reviewID: UUID, kind: ReviewReactionKind) async throws -> Bool {
         try await authenticate()
-        return try await client.rpc("toggle_review_reaction", params: ReviewReactionParameters(p_review_id: reviewID)).execute().value
+        return try await client.rpc(
+            "toggle_review_reaction",
+            params: ReviewReactionParameters(p_review_id: reviewID, p_kind: kind.rawValue)
+        ).execute().value
     }
 
     func addComment(to reviewID: UUID, body: String) async throws {

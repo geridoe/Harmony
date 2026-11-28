@@ -721,6 +721,61 @@ final class HarmonyTests: XCTestCase {
         XCTAssertEqual(engagement.heartCount, 12)
         XCTAssertEqual(engagement.commentCount, 7)
         XCTAssertTrue(engagement.viewerHasHearted)
+        XCTAssertEqual(engagement.count(for: .heart), 12)
+        XCTAssertEqual(engagement.count(for: .fire), 0)
+        XCTAssertEqual(engagement.viewerReactions, [.heart])
+        XCTAssertTrue(engagement.viewerHasSelected(.heart))
+        XCTAssertFalse(engagement.viewerHasSelected(.fire))
+    }
+
+    func testReviewEngagementDecodesAllReactionCountsAndReaderSelections() throws {
+        let json = """
+        {
+          "heart_count": 4,
+          "comment_count": 2,
+          "viewer_has_hearted": false,
+          "reaction_counts": {
+            "heart": 4,
+            "fire": 3,
+            "laugh": 2,
+            "thinking": 1
+          },
+          "viewer_reactions": ["fire", "thinking"]
+        }
+        """
+
+        let engagement = try JSONDecoder().decode(
+            RemoteReviewEngagement.self,
+            from: Data(json.utf8)
+        )
+
+        XCTAssertEqual(ReviewReactionKind.allCases.map(\.rawValue), ["heart", "fire", "laugh", "thinking"])
+        XCTAssertEqual(engagement.count(for: .heart), 4)
+        XCTAssertEqual(engagement.count(for: .fire), 3)
+        XCTAssertEqual(engagement.count(for: .laugh), 2)
+        XCTAssertEqual(engagement.count(for: .thinking), 1)
+        XCTAssertFalse(engagement.viewerHasSelected(.heart))
+        XCTAssertTrue(engagement.viewerHasSelected(.fire))
+        XCTAssertFalse(engagement.viewerHasSelected(.laugh))
+        XCTAssertTrue(engagement.viewerHasSelected(.thinking))
+    }
+
+    func testReviewReactionFailureRetainsConfirmedEngagement() {
+        let confirmed = RemoteReviewEngagement(
+            heartCount: 3,
+            commentCount: 1,
+            viewerHasHearted: true,
+            reactionCounts: ["heart": 3, "fire": 2, "laugh": 1, "thinking": 0],
+            viewerReactions: [.heart, .fire]
+        )
+        var detail = ReviewDetailEngagementState(engagement: confirmed)
+
+        detail.recordReactionFailure("Could not update reaction.")
+
+        XCTAssertEqual(detail.engagement, confirmed)
+        XCTAssertEqual(detail.reactionError, "Could not update reaction.")
+        XCTAssertTrue(detail.engagement?.viewerHasSelected(.heart) == true)
+        XCTAssertTrue(detail.engagement?.viewerHasSelected(.fire) == true)
     }
 
     func testReviewCommentDecodesStableReviewAndCursorIdentity() throws {

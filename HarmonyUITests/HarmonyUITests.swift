@@ -145,10 +145,11 @@ class HarmonyUITests: XCTestCase {
 
     func testReviewSubjectPickerShowsRetryAfterProviderFailure() throws {
         let app = XCUIApplication()
+        app.launchArguments.append("--ui-test-review-provider-failure")
         app.launch()
 
         app.tabBars.buttons["Reviews"].tap()
-        let write = app.buttons["reviews-write-review"]
+        let write = app.buttons["reviews-write-toolbar"]
         XCTAssertTrue(write.waitForExistence(timeout: 10))
         write.tap()
 
@@ -156,7 +157,7 @@ class HarmonyUITests: XCTestCase {
         XCTAssertTrue(chooseSubject.waitForExistence(timeout: 10))
         chooseSubject.tap()
 
-        let search = app.navigationBars["Choose music"].searchFields.firstMatch
+        let search = app.searchFields["Search songs and albums"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
         search.typeText("Neon Coast")
@@ -203,6 +204,104 @@ class HarmonyUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["A fixture opinion."].exists)
     }
 
+    func testReviewDetailShowsIndependentReactionControls() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append(contentsOf: [
+            "--ui-test-social-activity",
+            "--ui-test-review-detail-non-owner"
+        ])
+        app.launch()
+        openFixtureReview(app)
+
+        let heart = app.buttons["review-reaction-heart"]
+        let fire = app.buttons["review-reaction-fire"]
+        let laugh = app.buttons["review-reaction-laugh"]
+        let thinking = app.buttons["review-reaction-thinking"]
+        XCTAssertTrue(heart.waitForExistence(timeout: 5))
+        XCTAssertTrue(fire.exists)
+        XCTAssertTrue(laugh.exists)
+        XCTAssertTrue(thinking.exists)
+        XCTAssertEqual(heart.value as? String, "0, not selected")
+        XCTAssertEqual(fire.value as? String, "0, not selected")
+
+        fire.tap()
+
+        let fireSelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "1, selected"),
+            object: fire
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [fireSelected], timeout: 5), .completed)
+        XCTAssertEqual(heart.value as? String, "0, not selected")
+        XCTAssertEqual(laugh.value as? String, "0, not selected")
+        XCTAssertEqual(thinking.value as? String, "0, not selected")
+    }
+
+    func testReviewReactionFailureRetainsStateAndExplainsRecovery() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append(contentsOf: [
+            "--ui-test-social-activity",
+            "--ui-test-review-detail-non-owner",
+            "--ui-test-review-reaction-failure"
+        ])
+        app.launch()
+        openFixtureReview(app)
+
+        let fire = app.buttons["review-reaction-fire"]
+        XCTAssertTrue(fire.waitForExistence(timeout: 5))
+        fire.tap()
+
+        XCTAssertTrue(app.staticTexts["review-reaction-error"].waitForExistence(timeout: 5))
+        XCTAssertEqual(fire.value as? String, "0, not selected")
+        XCTAssertEqual(app.buttons["review-reaction-heart"].value as? String, "0, not selected")
+    }
+
+    func testNonOwnerCanOpenReviewReportAndValidationEnforcesDetailsLimit() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append(contentsOf: [
+            "--ui-test-social-activity",
+            "--ui-test-review-detail-non-owner"
+        ])
+        app.launch()
+        openFixtureReview(app)
+
+        let reviewID = "30000000-0000-0000-0000-000000000003"
+        let report = app.buttons["report-review-\(reviewID)"]
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        report.tap()
+
+        XCTAssertTrue(app.navigationBars["Submit report"].waitForExistence(timeout: 5))
+        let details = app.textViews["report-details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        let submit = app.buttons["report-submit"]
+        XCTAssertTrue(submit.exists)
+        XCTAssertTrue(submit.isEnabled, "Report details are optional")
+        XCTAssertTrue(app.descendants(matching: .any)["report-reason"].exists)
+
+        details.tap()
+        details.typeText(String(repeating: "x", count: 1_001))
+
+        XCTAssertFalse(submit.isEnabled, "Details above the server limit cannot be submitted")
+    }
+
+    func testReviewOwnerKeepsEditDeleteActionsWithoutReportOption() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append("--ui-test-diary-editor")
+        app.launch()
+        app.tabBars.buttons["Reviews"].tap()
+        app.segmentedControls["reviews-shelf-picker"].buttons["My Reviews"].tap()
+        let review = app.staticTexts["Afterglow"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        XCTAssertTrue(app.navigationBars["Afterglow"].waitForExistence(timeout: 5))
+
+        let reviewID = "30000000-0000-0000-0000-000000000003"
+        XCTAssertTrue(app.buttons["Review options"].exists)
+        XCTAssertFalse(app.buttons["report-review-\(reviewID)"].exists)
+        app.buttons["Review options"].tap()
+        XCTAssertTrue(app.buttons["Edit review"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Delete review"].exists)
+    }
+
     func testEndedBroadcastNotificationReopensSnapshotConversation() throws {
         let app = XCUIApplication()
         app.launchArguments.append("--ui-test-social-activity")
@@ -232,6 +331,7 @@ class HarmonyUITests: XCTestCase {
 
     func testReviewsTabIsAFirstClassDestination() throws {
         let app = XCUIApplication()
+        app.launchArguments.append("--ui-test-diary-editor")
         app.launch()
 
         let reviewsTab = app.tabBars.buttons["Reviews"]
@@ -264,7 +364,7 @@ class HarmonyUITests: XCTestCase {
         subjectPicker.buttons["Albums"].tap()
         XCTAssertTrue(app.staticTexts["No albums found for this search."].waitForExistence(timeout: 5))
         subjectPicker.buttons["Songs"].tap()
-        let reviewSong = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Review song '")).firstMatch
+        let reviewSong = app.buttons["Review song Neon Coast by Daya Rose"]
         XCTAssertTrue(reviewSong.waitForExistence(timeout: 5))
         reviewSong.tap()
         XCTAssertTrue(app.switches["Contains spoilers"].waitForExistence(timeout: 5))
@@ -286,8 +386,13 @@ class HarmonyUITests: XCTestCase {
         XCTAssertTrue(addToDiary.exists)
         for _ in 0..<3 where !addToDiary.isHittable { app.swipeUp() }
         XCTAssertTrue(addToDiary.isHittable)
-        addToDiary.tap()
-        XCTAssertEqual(addToDiary.value as? String, "1")
+        XCTAssertEqual(addToDiary.value as? String, "0")
+        addToDiary.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let diaryEnabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "1"),
+            object: addToDiary
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [diaryEnabled], timeout: 5), .completed)
         for _ in 0..<2 where !app.staticTexts["Listened on"].exists { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["Listened on"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.switches["Relisten"].exists)
@@ -758,5 +863,15 @@ class HarmonyUITests: XCTestCase {
                 XCUIApplication().launch()
             }
         }
+    }
+
+    private func openFixtureReview(_ app: XCUIApplication) {
+        app.tabBars.buttons["Listen"].tap()
+        let notification = app.descendants(matching: .any)[
+            "notification-review-30000000-0000-0000-0000-000000000003"
+        ]
+        XCTAssertTrue(notification.waitForExistence(timeout: 5))
+        notification.tap()
+        XCTAssertTrue(app.navigationBars["Afterglow"].waitForExistence(timeout: 5))
     }
 }

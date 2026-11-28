@@ -1,7 +1,14 @@
 schemaVersion: 1
-enabledWorkflows: ["simulator", "device", "ui-automation", "debugging"]
-sessionDefaults:
-    projectPath: "./Harmony.xcodeproj"
-  scheme: "Harmony"
-incrementalBuildsEnabled: true
+enabledWorkflows:
+  - simulator
+  - device
+  - ui-automation
+  - debugging
 sentryDisabled: true
+incrementalBuildsEnabled: true
+sessionDefaults:
+  projectPath: ./Harmony.xcodeproj
+  scheme: Harmony
+  simulatorName: iPhone 17
+  platform: iOS
+  simulatorPlatform: iOS Simulator

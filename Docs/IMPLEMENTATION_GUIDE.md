@@ -285,8 +285,10 @@ fallback. Review cards fetch only the parent row and its transactionally
 maintained `heart_count` and `comment_count`; they never embed an unbounded
 conversation. Opening the page refreshes a dedicated ID-keyed detail cache:
 the parent review, the first 50 newest comments through
-`list_review_comments`, and heart/comment totals plus viewer affinity through
-`get_review_engagement`. “Load older comments” advances a stable
+`list_review_comments`, and exhaustive per-kind reaction counts plus the
+viewer's selected Heart, Fire, Laugh, and Thinking reactions through
+`get_review_engagement`. The RPC also retains the legacy heart/comment totals
+and `viewer_has_hearted` fields. “Load older comments” advances a stable
 `(created_at, id)` keyset cursor. Realtime child-table changes reset cached
 detail pages and totals as well as refreshing the review shelves, including
 reviews opened from durable notification IDs.
@@ -296,8 +298,11 @@ not viewer-relative counts. Child-row RLS omits comments and reactions authored
 across a block before their required profile relationship is decoded, while
 the parent `heart_count` / `comment_count` remains unchanged. A reader may
 therefore see fewer accessible comments than the aggregate count; the count
-does not disclose the blocked authors' identities or content. Live-listening
-child rows follow the same block filter. The debounced social Realtime refresh
+does not disclose the blocked authors' identities or content. Review detail
+reaction counts follow the same exhaustive aggregate policy, while the detail
+RPC returns only the viewer's selected kinds and no actor identities. Feed-card
+totals remain heart-only. Live-listening child rows follow the same block
+filter. The debounced social Realtime refresh
 reloads already-open review and Eavesdrop detail caches so newly hidden child
 content is removed without requiring the screen to be reopened.
 
@@ -310,8 +315,9 @@ false; the body is concealed behind an accessible Reveal review button until
 that reader opts in. The flag does not change the review body or persist a
 reader-specific reveal choice. Feed summaries never show a spoiler excerpt.
 
-The detail screen owns the interactive social surface: the current heart
-reaction, keyset-paginated comment thread, comment-author deletion, review-owner thread
+The detail screen owns the interactive social surface: independent Heart,
+Fire, Laugh, and Thinking reactions, review reporting for non-owners,
+keyset-paginated comment thread, comment-author deletion, review-owner thread
 moderation, and an add-comment draft. A review owner sees Edit and Delete both from their compact card and in
 the detail toolbar; deletion dismisses the detail only after the server
 confirms success. `updateReview`, `deleteReview`, comment add/delete, and
